@@ -28,7 +28,8 @@
 			<p class="card-subtitle">Tudo roda no seu navegador. Nada é enviado para nenhum servidor.</p>
 		</div>
 		<img id="preview" class="preview" alt="" hidden>
-		<div class="card-content">
+		<div class="card-content" id="dropzone">
+			<p class="muted">Arraste e solte uma imagem aqui ou selecione um arquivo:</p>
 			<input type="file" id="file" accept="image/jpeg,image/png,image/webp">
 			<pre id="meta">Escolha uma imagem para inspecionar</pre>
 		</div>
@@ -220,11 +221,15 @@
 		const $ = id => document.getElementById(id)
 		let current = null
 
-		$('file').addEventListener('change', async e => {
-			current = e.target.files[0]
+		async function loadFile(file) {
+			if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+				$('status').textContent = 'Selecione uma imagem JPEG, PNG ou WebP.'
+				return
+			}
+
+			current = file
 			$('clean').disabled = !current
 			$('status').textContent = ''
-			if (!current) return
 
 			$('preview').src = URL.createObjectURL(current)
 			$('preview').hidden = false
@@ -235,6 +240,22 @@
 			$('meta').textContent =
 				(ai.length ? 'Metadados de IA encontrados: ' + ai.join('; ') + '\n\n' : 'Nenhum metadado de IA encontrado.\n\n') +
 				(Object.keys(meta).length ? JSON.stringify(meta, null, 2) : 'Nenhum outro metadado encontrado.')
+		}
+
+		$('file').addEventListener('change', e => loadFile(e.target.files[0]))
+
+		const dropzone = $('dropzone')
+		dropzone.addEventListener('dragover', e => {
+			e.preventDefault()
+			dropzone.style.background = 'rgba(0, 255, 185, .08)'
+		})
+		dropzone.addEventListener('dragleave', () => {
+			dropzone.style.background = ''
+		})
+		dropzone.addEventListener('drop', e => {
+			e.preventDefault()
+			dropzone.style.background = ''
+			loadFile(e.dataTransfer.files[0])
 		})
 
 		$('clean').addEventListener('click', async () => {
