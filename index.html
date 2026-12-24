@@ -196,9 +196,91 @@
 			bitmap.close()
 
 			const type = ['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ? file.type : 'image/png'
-			// canvas.toBlob writes a fresh file: no EXIF, XMP, IPTC, text chunks or GPS.
-			return new Promise((res, rej) =>
+			// canvas.toBlob writes fresh pixels; sanitize container metadata as a second pass.
+			const encoded = await new Promise((res, rej) =>
 				canvas.toBlob(b => b ? res(b) : rej(new Error('Encoding failed')), type, 0.95))
+			return stripContainerMetadata(encoded)
+		}
+
+		function stripContainerMetadata(blob) {
+			return blob.arrayBuffer().then(buffer => {
+				const bytes = new Uint8Array(buffer)
+				if (blob.type === 'image/jpeg') return stripJpegMetadata(bytes, blob.type)
+				if (blob.type === 'image/png') return stripPngMetadata(bytes, blob.type)
+				if (blob.type === 'image/webp') return stripWebpMetadata(bytes, blob.type)
+				return blob
+			})
+		}
+
+		function stripJpegMetadata(bytes, type) {
+			const parts = [bytes.subarray(0, 2)]
+			let o = 2
+			while (o + 1 < bytes.length) {
+				if (bytes[o] !== 0xff) throw new Error('Invalid JPEG structure')
+				let markerEnd = o + 1
+				while (markerEnd < bytes.length && bytes[markerEnd] === 0xff) markerEnd++
+				if (markerEnd >= bytes.length) throw new Error('Invalid JPEG marker')
+				const marker = bytes[markerEnd]
+				if (marker === 0xda) {
+					parts.push(bytes.subarray(o))
+					break
+				}
+				if (marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+					parts.push(bytes.subarray(o, markerEnd + 1))
+					o = markerEnd + 1
+					continue
+				}
+				if (markerEnd + 2 >= bytes.length) throw new Error('Invalid JPEG segment')
+				const length = (bytes[markerEnd + 1] << 8) | bytes[markerEnd + 2]
+				const end = markerEnd + 1 + length
+				if (length < 2 || end > bytes.length) throw new Error('Invalid JPEG segment length')
+				const isMetadata = (marker >= 0xe1 && marker <= 0xed) || marker === 0xef || marker === 0xfe
+				if (!isMetadata) parts.push(bytes.subarray(o, end))
+				o = end
+			}
+			return new Blob(parts, { type })
+		}
+
+		function stripPngMetadata(bytes, type) {
+			const parts = [bytes.subarray(0, 8)]
+			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+			let o = 8
+			while (o + 12 <= bytes.length) {
+				const length = view.getUint32(o)
+				const end = o + 12 + length
+				if (end > bytes.length) throw new Error('Invalid PNG chunk length')
+				const name = String.fromCharCode(...bytes.subarray(o + 4, o + 8))
+				const ancillary = (bytes[o + 4] & 0x20) !== 0
+				if (!ancillary) parts.push(bytes.subarray(o, end))
+				o = end
+				if (name === 'IEND') break
+			}
+			return new Blob(parts, { type })
+		}
+
+		function stripWebpMetadata(bytes, type) {
+			const parts = [bytes.subarray(0, 12)]
+			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+			let o = 12
+			while (o + 8 <= bytes.length) {
+				const name = String.fromCharCode(...bytes.subarray(o, o + 4))
+				const length = view.getUint32(o + 4, true)
+				const end = o + 8 + length + (length & 1)
+				if (end > bytes.length) throw new Error('Invalid WebP chunk length')
+				if (!['EXIF', 'XMP ', 'ICCP', 'C2PA'].includes(name)) {
+					if (name === 'VP8X' && length >= 10) {
+						const chunk = bytes.slice(o, end)
+						chunk[8] &= ~0x2c
+						parts.push(chunk)
+					} else parts.push(bytes.subarray(o, end))
+				}
+				o = end
+			}
+			const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
+			let offset = 0
+			for (const part of parts) { output.set(part, offset); offset += part.length }
+			new DataView(output.buffer).setUint32(4, output.length - 8, true)
+			return new Blob([output], { type })
 		}
 
 		/* ---------- 3. DOWNLOAD ---------- */
