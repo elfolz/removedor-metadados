@@ -30,7 +30,7 @@
 		<img id="preview" class="preview" alt="" hidden>
 		<div class="card-content" id="dropzone">
 			<p class="muted">Arraste e solte uma imagem aqui ou selecione um arquivo:</p>
-			<input type="file" id="file" accept="image/jpeg,image/png,image/webp">
+			<input type="file" id="file" accept="image/*">
 			<pre id="meta">Escolha uma imagem para inspecionar</pre>
 		</div>
 		<div class="card-actions">
@@ -195,21 +195,15 @@
 			canvas.getContext('2d').drawImage(bitmap, 0, 0)
 			bitmap.close()
 
-			const type = ['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ? file.type : 'image/png'
+			const type = 'image/jpeg'
 			// canvas.toBlob writes fresh pixels; sanitize container metadata as a second pass.
 			const encoded = await new Promise((res, rej) =>
-				canvas.toBlob(b => b ? res(b) : rej(new Error('Encoding failed')), type, 0.95))
+				canvas.toBlob(b => b ? res(b) : rej(new Error('Encoding failed')), type, 0.85))
 			return stripContainerMetadata(encoded)
 		}
 
 		function stripContainerMetadata(blob) {
-			return blob.arrayBuffer().then(buffer => {
-				const bytes = new Uint8Array(buffer)
-				if (blob.type === 'image/jpeg') return stripJpegMetadata(bytes, blob.type)
-				if (blob.type === 'image/png') return stripPngMetadata(bytes, blob.type)
-				if (blob.type === 'image/webp') return stripWebpMetadata(bytes, blob.type)
-				return blob
-			})
+			return blob.arrayBuffer().then(buffer => stripJpegMetadata(new Uint8Array(buffer), blob.type))
 		}
 
 		function stripJpegMetadata(bytes, type) {
@@ -241,47 +235,6 @@
 			return new Blob(parts, { type })
 		}
 
-		function stripPngMetadata(bytes, type) {
-			const parts = [bytes.subarray(0, 8)]
-			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-			let o = 8
-			while (o + 12 <= bytes.length) {
-				const length = view.getUint32(o)
-				const end = o + 12 + length
-				if (end > bytes.length) throw new Error('Invalid PNG chunk length')
-				const name = String.fromCharCode(...bytes.subarray(o + 4, o + 8))
-				const ancillary = (bytes[o + 4] & 0x20) !== 0
-				if (!ancillary) parts.push(bytes.subarray(o, end))
-				o = end
-				if (name === 'IEND') break
-			}
-			return new Blob(parts, { type })
-		}
-
-		function stripWebpMetadata(bytes, type) {
-			const parts = [bytes.subarray(0, 12)]
-			const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-			let o = 12
-			while (o + 8 <= bytes.length) {
-				const name = String.fromCharCode(...bytes.subarray(o, o + 4))
-				const length = view.getUint32(o + 4, true)
-				const end = o + 8 + length + (length & 1)
-				if (end > bytes.length) throw new Error('Invalid WebP chunk length')
-				if (!['EXIF', 'XMP ', 'ICCP', 'C2PA'].includes(name)) {
-					if (name === 'VP8X' && length >= 10) {
-						const chunk = bytes.slice(o, end)
-						chunk[8] &= ~0x2c
-						parts.push(chunk)
-					} else parts.push(bytes.subarray(o, end))
-				}
-				o = end
-			}
-			const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
-			let offset = 0
-			for (const part of parts) { output.set(part, offset); offset += part.length }
-			new DataView(output.buffer).setUint32(4, output.length - 8, true)
-			return new Blob([output], { type })
-		}
 
 		/* ---------- 3. DOWNLOAD ---------- */
 
@@ -304,8 +257,9 @@
 		let current = null
 
 		async function loadFile(file) {
-			if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-				$('status').textContent = 'Selecione uma imagem JPEG, PNG ou WebP.'
+			if (!file) return
+			if (file.type && !file.type.startsWith('image/')) {
+				status.textContent = 'Selecione um arquivo de imagem.'
 				return
 			}
 
